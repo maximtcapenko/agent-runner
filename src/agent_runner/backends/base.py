@@ -31,8 +31,13 @@ class AgentBackend(abc.ABC):
         permission_mode: str | None = None,
         worktree: bool | str | None = None,
         settings: dict[str, Any] | None = None,
+        account: str | None = None,
     ) -> str:
         """Start a background task and return its task id.
+
+        account selects which backend-specific identity/config profile runs
+        the task (e.g. for "claude", a named CLAUDE_CONFIG_DIR). A backend
+        with no notion of accounts ignores it.
 
         model/effort/add_dirs/permission_mode/worktree/settings are
         backend-specific; a backend that can't honor one it was given a
@@ -61,22 +66,26 @@ class AgentBackend(abc.ABC):
         """
 
     @abc.abstractmethod
-    def status(self, task_id: str) -> dict[str, Any]:
+    def status(self, task_id: str, account: str | None = None) -> dict[str, Any]:
         """Return the task's current state as a backend-specific dict."""
 
     @abc.abstractmethod
-    def logs(self, task_id: str) -> str:
+    def logs(self, task_id: str, account: str | None = None) -> str:
         """Return the task's recent output."""
 
     @abc.abstractmethod
-    def stop(self, task_id: str) -> None:
+    def stop(self, task_id: str, account: str | None = None) -> None:
         """Stop a running task."""
 
-    def list_tasks(self, include_completed: bool = False) -> list[dict[str, Any]]:
+    def list_tasks(
+        self, include_completed: bool = False, account: str | None = None
+    ) -> list[dict[str, Any]]:
         """List tasks this backend knows about directly, bypassing our registry."""
         raise NotImplementedError(f"{self.name} backend does not support list_tasks")
 
-    def send_message(self, task_id: str, message: str) -> dict[str, Any]:
+    def send_message(
+        self, task_id: str, message: str, account: str | None = None
+    ) -> dict[str, Any]:
         """Send a follow-up message to continue a task's conversation,
         preserving its context (what it already knows/did), rather than
         starting an unrelated new one.

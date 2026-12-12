@@ -116,7 +116,10 @@ class AntigravityBackend(AgentBackend):
         permission_mode: str | None = None,
         worktree: bool | str | None = None,
         settings: dict[str, Any] | None = None,
+        account: str | None = None,
     ) -> str:
+        if account:
+            raise NotImplementedError("agy backend has no notion of accounts/config profiles")
         if worktree:
             raise NotImplementedError("agy has no --worktree equivalent; agy CLI has no isolated-checkout option")
 
@@ -176,7 +179,7 @@ class AntigravityBackend(AgentBackend):
     def _meta(self, task_id: str) -> dict[str, Any]:
         return json.loads((self._task_dir(task_id) / "meta.json").read_text())
 
-    def status(self, task_id: str) -> dict[str, Any]:
+    def status(self, task_id: str, account: str | None = None) -> dict[str, Any]:
         meta = self._meta(task_id)
         events = _parse_ndjson_events(Path(meta["log"]))
         model = events["model"]
@@ -206,11 +209,11 @@ class AntigravityBackend(AgentBackend):
             "note": "server restarted since this task started; exact outcome unavailable" if not alive else None,
         }
 
-    def logs(self, task_id: str) -> str:
+    def logs(self, task_id: str, account: str | None = None) -> str:
         meta = self._meta(task_id)
         return Path(meta["log"]).read_text(errors="replace")
 
-    def stop(self, task_id: str) -> None:
+    def stop(self, task_id: str, account: str | None = None) -> None:
         meta = self._meta(task_id)
         proc = self._processes.get(task_id)
         if proc is not None and proc.poll() is None:
@@ -219,7 +222,9 @@ class AntigravityBackend(AgentBackend):
         if _pid_alive(meta["pid"]):
             os.kill(meta["pid"], signal.SIGTERM)
 
-    def list_tasks(self, include_completed: bool = False) -> list[dict[str, Any]]:
+    def list_tasks(
+        self, include_completed: bool = False, account: str | None = None
+    ) -> list[dict[str, Any]]:
         if not STATE_DIR.exists():
             return []
         tasks = []

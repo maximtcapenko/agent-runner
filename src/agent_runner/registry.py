@@ -68,6 +68,7 @@ def record_task(
     permission_mode: str | None = None,
     worktree: bool | str | None = None,
     settings: dict[str, Any] | None = None,
+    account: str | None = None,
 ) -> None:
     with _lock:
         data = _load()
@@ -81,6 +82,7 @@ def record_task(
             "settings": settings,
             "permission_mode": permission_mode,
             "worktree": worktree,
+            "account": account,
         }
         _save(data)
 
@@ -88,6 +90,11 @@ def record_task(
 def lookup_agent(task_id: str) -> str | None:
     with _lock:
         return _load().get(task_id, {}).get("agent")
+
+
+def lookup_task(task_id: str) -> dict[str, Any] | None:
+    with _lock:
+        return _load().get(task_id)
 
 
 def all_tasks() -> dict[str, dict[str, Any]]:

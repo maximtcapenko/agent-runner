@@ -22,6 +22,13 @@ may be listed as unavailable.
 - Give Claude a self-contained objective, relevant context, constraints,
   and expected validation. It does not automatically see the parent
   conversation.
+- For `claude`, pass `account` (e.g. `"home"`, `"work"`) to run the task
+  under a named config profile instead of the default one — this mirrors
+  the `claude-home` / `claude-work` shell aliases, which just set
+  `CLAUDE_CONFIG_DIR`. Omit it to use the default profile. Once set, every
+  later call for that task (`task_status`/`task_logs`/`stop_task`/
+  `send_message`) automatically reuses the same account — a task's
+  session only exists under the profile it started in.
 - Set an explicit permission mode and use narrowly scoped task settings
   where appropriate. Claude's default mode may approve actions without
   prompting. Plan mode can execute read-only commands; it does not

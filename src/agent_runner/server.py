@@ -141,6 +141,20 @@ def start_task(
             )
         ),
     ] = None,
+    account: Annotated[
+        str | None,
+        Field(
+            description=(
+                'For "claude" only: which account/config profile runs the task, e.g. '
+                '"home" or "work" (mirrors this machine\'s `claude-home` / `claude-work` '
+                "shell aliases — each sets CLAUDE_CONFIG_DIR to a separate profile). Omit "
+                "for the default profile (plain `claude`, no CLAUDE_CONFIG_DIR override). "
+                "All later calls (task_status/task_logs/stop_task/send_message) for this "
+                "task automatically use the same account, since a task's session only "
+                "exists under the profile it was started with."
+            )
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     """Start a background task on an agent backend and return immediately;
     the agent keeps running after this call returns.
@@ -163,6 +177,7 @@ def start_task(
         permission_mode=permission_mode,
         worktree=worktree,
         settings=settings,
+        account=account,
     )
     registry.record_task(
         task_id,
@@ -175,6 +190,7 @@ def start_task(
         permission_mode=permission_mode,
         settings=settings,
         worktree=worktree,
+        account=account,
     )
     return {"task_id": task_id, "agent": agent}
 
@@ -187,10 +203,10 @@ def task_status(
     fields, but always includes whether it's still running and, once it
     finishes, how it ended). Does not block — call again later to poll.
     """
-    agent = registry.lookup_agent(task_id)
-    if agent is None:
+    task = registry.lookup_task(task_id)
+    if task is None:
         raise ValueError(f"Unknown task id '{task_id}'")
-    return registry.get_backend(agent).status(task_id)
+    return registry.get_backend(task["agent"]).status(task_id, account=task.get("account"))
 
 
 @mcp.tool()
@@ -200,10 +216,10 @@ def task_logs(
     """Get a previously started task's recent terminal output, to see what
     it has done or said so far, whether it's finished or not.
     """
-    agent = registry.lookup_agent(task_id)
-    if agent is None:
+    task = registry.lookup_task(task_id)
+    if task is None:
         raise ValueError(f"Unknown task id '{task_id}'")
-    return registry.get_backend(agent).logs(task_id)
+    return registry.get_backend(task["agent"]).logs(task_id, account=task.get("account"))
 
 
 @mcp.tool()
@@ -214,10 +230,10 @@ def stop_task(
     backend where it supports resuming one (e.g. `claude --resume`) — this
     only halts it, it does not delete history.
     """
-    agent = registry.lookup_agent(task_id)
-    if agent is None:
+    task = registry.lookup_task(task_id)
+    if task is None:
         raise ValueError(f"Unknown task id '{task_id}'")
-    registry.get_backend(agent).stop(task_id)
+    registry.get_backend(task["agent"]).stop(task_id, account=task.get("account"))
     return {"task_id": task_id, "status": "stopped"}
 
 
@@ -252,7 +268,9 @@ def send_message(
     if agent is None:
         raise ValueError(f"Unknown task id '{task_id}'")
     prior = registry.all_tasks().get(task_id, {})
-    result = registry.get_backend(agent).send_message(task_id, message)
+    result = registry.get_backend(agent).send_message(
+        task_id, message, account=prior.get("account")
+    )
     new_task_id = result["task_id"]
     if new_task_id != task_id:
         registry.record_task(
@@ -266,6 +284,7 @@ def send_message(
             permission_mode=prior.get("permission_mode"),
             worktree=prior.get("worktree"),
             settings=prior.get("settings"),
+            account=prior.get("account"),
         )
     return result
 

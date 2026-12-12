@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+from pathlib import Path
 from typing import Any
 
 import pyte
@@ -45,6 +47,18 @@ class ClaudeBackend(AgentBackend):
     def is_available(self) -> bool:
         return shutil.which(self.cli) is not None
 
+    def _env(self, account: str | None) -> dict[str, str] | None:
+        """Mirrors this machine's shell aliases (`claude-home` / `claude-work`),
+        which just set CLAUDE_CONFIG_DIR before running `claude` to pick which
+        account/config profile the CLI uses. `account="home"` here is
+        equivalent to running the `claude-home` alias instead of bare `claude`.
+        """
+        if not account:
+            return None
+        env = os.environ.copy()
+        env["CLAUDE_CONFIG_DIR"] = str(Path.home() / f".claude-{account}")
+        return env
+
     def start(
         self,
         prompt: str,
@@ -56,6 +70,7 @@ class ClaudeBackend(AgentBackend):
         permission_mode: str | None = None,
         worktree: bool | str | None = None,
         settings: dict[str, Any] | None = None,
+        account: str | None = None,
     ) -> str:
         cmd = [self.cli, "--bg", prompt]
         if session_name:
@@ -74,7 +89,8 @@ class ClaudeBackend(AgentBackend):
             cmd += ["--settings", json.dumps(settings)]
         try:
             result = subprocess.run(
-                cmd, cwd=cwd, capture_output=True, text=True, timeout=60, check=True
+                cmd, cwd=cwd, env=self._env(account), capture_output=True, text=True,
+                timeout=60, check=True,
             )
         except subprocess.CalledProcessError as e:
             raise RuntimeError(f"claude --bg failed: {(e.stderr or e.stdout).strip()}") from e
@@ -87,9 +103,10 @@ class ClaudeBackend(AgentBackend):
             raise RuntimeError(f"claude --bg produced unexpected output: {result.stdout!r}")
         return parts[1]
 
-    def _find_session(self, task_id: str) -> dict[str, Any] | None:
+    def _find_session(self, task_id: str, account: str | None) -> dict[str, Any] | None:
         result = subprocess.run(
             [self.cli, "agents", "--json", "--all"],
+            env=self._env(account),
             capture_output=True,
             text=True,
             timeout=30,
@@ -100,15 +117,16 @@ class ClaudeBackend(AgentBackend):
                 return session
         return None
 
-    def status(self, task_id: str) -> dict[str, Any]:
-        session = self._find_session(task_id)
+    def status(self, task_id: str, account: str | None = None) -> dict[str, Any]:
+        session = self._find_session(task_id, account)
         if session is None:
             return {"task_id": task_id, "state": "unknown"}
         return session
 
-    def logs(self, task_id: str) -> str:
+    def logs(self, task_id: str, account: str | None = None) -> str:
         result = subprocess.run(
             [self.cli, "logs", task_id],
+            env=self._env(account),
             capture_output=True,
             text=True,
             timeout=30,
@@ -116,17 +134,20 @@ class ClaudeBackend(AgentBackend):
         )
         return _render_terminal_output(result.stdout)
 
-    def stop(self, task_id: str) -> None:
+    def stop(self, task_id: str, account: str | None = None) -> None:
         subprocess.run(
             [self.cli, "stop", task_id],
+            env=self._env(account),
             capture_output=True,
             text=True,
             timeout=30,
             check=True,
         )
 
-    def send_message(self, task_id: str, message: str) -> dict[str, Any]:
-        session = self._find_session(task_id)
+    def send_message(
+        self, task_id: str, message: str, account: str | None = None
+    ) -> dict[str, Any]:
+        session = self._find_session(task_id, account)
         if session is None:
             raise ValueError(f"No claude session found for task id '{task_id}'")
         full_session_id = session.get("sessionId", task_id)
@@ -139,13 +160,15 @@ class ClaudeBackend(AgentBackend):
         # own. If it's actively mid-turn, this interrupts that turn, since
         # there's no way to queue input into a live run without a TTY.
         subprocess.run(
-            [self.cli, "stop", task_id], capture_output=True, text=True, timeout=30
+            [self.cli, "stop", task_id], env=self._env(account),
+            capture_output=True, text=True, timeout=30,
         )
 
         cmd = [self.cli, "--bg", "--resume", full_session_id, message]
         try:
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=60, check=True
+                cmd, env=self._env(account), capture_output=True, text=True,
+                timeout=60, check=True,
             )
         except subprocess.CalledProcessError as e:
             raise RuntimeError(
@@ -166,12 +189,15 @@ class ClaudeBackend(AgentBackend):
         started_copy = any("started a copy" in l for l in lines)
         return {"task_id": new_task_id, "continued_in_place": not started_copy}
 
-    def list_tasks(self, include_completed: bool = False) -> list[dict[str, Any]]:
+    def list_tasks(
+        self, include_completed: bool = False, account: str | None = None
+    ) -> list[dict[str, Any]]:
         cmd = [self.cli, "agents", "--json"]
         if include_completed:
             cmd.append("--all")
         result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=30, check=True
+            cmd, env=self._env(account), capture_output=True, text=True,
+            timeout=30, check=True,
         )
         sessions = json.loads(result.stdout or "[]")
         return [s for s in sessions if s.get("kind") == "background"]
