@@ -1,0 +1,60 @@
+---
+name: agent-runner
+description: Delegate work to Claude through the agent-runner MCP server,
+  monitor progress, continue its session, and review results.
+---
+
+# Agent runner
+
+Use this workflow when the user requests Claude delegation through
+agent-runner. Discover the current MCP tool schemas and check Claude
+availability before starting (`list_agents`). If an expected tool or
+parameter (e.g. `permission_mode`, `worktree`, `send_message`) seems to be
+missing from the schema, that's very likely a stale cached MCP connection
+on the client side, not a runner change — a full client/app restart is
+needed, not something to work around from here.
+
+Only `claude` is supported through this server right now; other backends
+may be listed as unavailable.
+
+## Start
+
+- Give Claude a self-contained objective, relevant context, constraints,
+  and expected validation. It does not automatically see the parent
+  conversation.
+- Set an explicit permission mode and use narrowly scoped task settings
+  where appropriate. Claude's default mode may approve actions without
+  prompting. Plan mode can execute read-only commands; it does not
+  guarantee that no commands run.
+- For code changes, use an isolated worktree and check its actual path.
+  A worktree isolates checkout changes, not shell commands or network
+  access. Respect workspace and sandbox permissions when creating or
+  using one.
+- Track every task in session notes: record the runner task ID, full
+  Claude session ID when available, objective, model, permission mode,
+  and worktree path. Link to the parent session or its existing bookmark
+  when available. Never guess a session ID; report if it is unavailable.
+
+## Monitor and communicate
+
+- Poll `task_status` and inspect `task_logs`; report meaningful progress,
+  results, and blocks. Rendered logs show the current screen state, not
+  full scrollback — older output that has scrolled past may be gone, and
+  decorative chrome (borders, footer hints) can misalign; actual
+  conversation content still renders in the correct order.
+- Use `send_message` to relay feedback, answer questions, or request
+  revisions in the same session. Sending while a task is running
+  interrupts its current turn; do so only when interruption is acceptable.
+  If the tool returns a new task ID (`continued_in_place: false`), switch
+  to it for all subsequent operations — the original id is now stale.
+- If an action is denied, report the action and reason; do not circumvent
+  the denial. Follow the applicable approval process.
+- Update session notes with status, relevant findings, validation, and
+  outcome. Record the new ID if it changes.
+
+## Review
+
+Inspect the worktree status and diff, review the changes, and run
+appropriate validation before applying them. Report results and
+limitations. Remove temporary worktrees only when their changes are
+reviewed and no longer needed; preserve user-owned or unreviewed changes.
