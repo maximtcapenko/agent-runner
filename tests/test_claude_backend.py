@@ -10,6 +10,7 @@ from agent_runner.backends.claude import (
     _format_transcript,
     _read_transcript_entries,
     _render_terminal_output,
+    _summarize_transcript,
 )
 
 
@@ -103,6 +104,71 @@ def test_read_transcript_entries_skips_malformed_lines(tmp_path):
     assert entries == [{"role": "user", "text": "ok"}]
 
 
+def test_summarize_transcript_duration_and_tokens(tmp_path):
+    path = tmp_path / "session.jsonl"
+    _write_jsonl(path, [
+        {
+            "type": "assistant", "isSidechain": False, "timestamp": "2026-01-01T00:00:00.000Z",
+            "effort": "medium", "requestedModel": "claude-sonnet-5",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "hi"}], "model": "claude-sonnet-5",
+                        "usage": {"input_tokens": 10, "output_tokens": 20,
+                                  "cache_creation_input_tokens": 5, "cache_read_input_tokens": 1}},
+        },
+        {
+            "type": "assistant", "isSidechain": False, "timestamp": "2026-01-01T00:01:30.000Z",
+            "effort": "high", "requestedModel": "claude-opus-5-5",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "done"}], "model": "claude-opus-5-5",
+                        "usage": {"input_tokens": 2, "output_tokens": 3,
+                                  "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}},
+        },
+    ])
+    summary = _summarize_transcript(path)
+    assert summary["duration_seconds"] == 90.0
+    assert summary["tokens"] == {
+        "input": 12, "output": 23, "cache_creation": 5, "cache_read": 1, "total": 41,
+    }
+    assert summary["subagents"] == {"count": 0, "launched": []}
+    # Last assistant record wins, reflecting where the session ended up.
+    assert summary["model"] == "claude-opus-5-5"
+    assert summary["effort"] == "high"
+
+
+def test_summarize_transcript_counts_subagents(tmp_path):
+    path = tmp_path / "session.jsonl"
+    _write_jsonl(path, [
+        {
+            "type": "assistant", "isSidechain": False, "timestamp": "2026-01-01T00:00:00.000Z",
+            "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "name": "Task", "input": {
+                    "subagent_type": "Explore", "description": "find callers",
+                    "model": "haiku", "effort": "low",
+                }},
+            ]},
+        },
+        {
+            "type": "assistant", "isSidechain": True, "timestamp": "2026-01-01T00:00:05.000Z",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "subagent chatter"}]},
+        },
+    ])
+    summary = _summarize_transcript(path)
+    assert summary["subagents"] == {
+        "count": 1,
+        "launched": [{
+            "subagent_type": "Explore", "description": "find callers",
+            "model": "haiku", "effort": "low",
+        }],
+    }
+
+
+def test_summarize_transcript_no_timestamps_yields_none_duration(tmp_path):
+    path = tmp_path / "session.jsonl"
+    _write_jsonl(path, [
+        {"type": "assistant", "isSidechain": False, "message": {"role": "assistant", "content": "hi"}},
+    ])
+    summary = _summarize_transcript(path)
+    assert summary["duration_seconds"] is None
+
+
 def test_format_transcript_renders_readable_text():
     entries = [
         {"role": "user", "text": "list files"},
@@ -178,6 +244,8 @@ def test_status_prefers_transcript_result_as_last_assistant_text(tmp_path, monke
     status = backend.status("t1")
     assert status["result"] == "final answer"
     assert status["state"] == "done"
+    assert status["subagents"] == {"count": 0, "launched": []}
+    assert status["tokens"] == {"input": 0, "output": 0, "cache_creation": 0, "cache_read": 0, "total": 0}
 
 
 def test_status_unknown_session_reports_unknown_state():

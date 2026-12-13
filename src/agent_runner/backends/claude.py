@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +67,79 @@ def _read_transcript_entries(path: Path) -> list[dict[str, Any]]:
                     {"role": "tool_result", "text": result_content, "is_error": item.get("is_error", False)}
                 )
     return entries
+
+
+def _summarize_transcript(path: Path) -> dict[str, Any]:
+    """Tally what the per-entry parse above skips: wall-clock duration
+    (first to last record timestamp), total token usage (summed across
+    every assistant message's "usage" block, main thread and subagents
+    alike, since both spend real tokens), and how many subagents the Task
+    tool launched (and with what, when given).
+    """
+    first_ts: datetime | None = None
+    last_ts: datetime | None = None
+    tokens = {"input": 0, "output": 0, "cache_creation": 0, "cache_read": 0}
+    subagents: list[dict[str, Any]] = []
+    model: str | None = None
+    effort: str | None = None
+    for line in path.read_text(errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        ts_raw = record.get("timestamp")
+        if ts_raw:
+            try:
+                ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+            except ValueError:
+                ts = None
+            if ts is not None:
+                if first_ts is None or ts < first_ts:
+                    first_ts = ts
+                if last_ts is None or ts > last_ts:
+                    last_ts = ts
+        message = record.get("message")
+        if not isinstance(message, dict):
+            continue
+        usage = message.get("usage")
+        if isinstance(usage, dict):
+            tokens["input"] += usage.get("input_tokens", 0) or 0
+            tokens["output"] += usage.get("output_tokens", 0) or 0
+            tokens["cache_creation"] += usage.get("cache_creation_input_tokens", 0) or 0
+            tokens["cache_read"] += usage.get("cache_read_input_tokens", 0) or 0
+        if record.get("isSidechain"):
+            continue
+        # Last main-thread assistant record wins, same "most recent" logic
+        # as the result text above — a mid-session model/effort switch
+        # should report where the session ended up, not where it started.
+        if record.get("type") == "assistant":
+            model = record.get("requestedModel") or message.get("model") or model
+            effort = record.get("effort") or effort
+        content = message.get("content")
+        for item in content or []:
+            if isinstance(item, dict) and item.get("type") == "tool_use" and item.get("name") == "Task":
+                task_input = item.get("input") or {}
+                subagents.append(
+                    {
+                        "subagent_type": task_input.get("subagent_type"),
+                        "description": task_input.get("description"),
+                        "model": task_input.get("model"),
+                        "effort": task_input.get("effort"),
+                    }
+                )
+    tokens["total"] = sum(tokens.values())
+    return {
+        "duration_seconds": (
+            (last_ts - first_ts).total_seconds() if first_ts and last_ts else None
+        ),
+        "model": model,
+        "effort": effort,
+        "tokens": tokens,
+        "subagents": {"count": len(subagents), "launched": subagents},
+    }
 
 
 def _format_transcript(entries: list[dict[str, Any]]) -> str:
@@ -213,6 +287,7 @@ class ClaudeBackend(AgentBackend):
             )
             if last_text is not None:
                 status["result"] = last_text
+            status.update(_summarize_transcript(transcript_path))
         return status
 
     def logs(self, task_id: str, account: str | None = None) -> str:

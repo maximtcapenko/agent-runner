@@ -245,14 +245,24 @@ def task_status(
     ended), plus the agent/model/effort/account it was started with, so
     you don't have to dig through logs to confirm what ran. Does not
     block — call again later to poll.
+
+    For "claude", also includes (parsed from its transcript, present once
+    found, so zeroed out/absent on a task still too new to have one):
+    duration_seconds (wall-clock, first-to-last transcript timestamp),
+    tokens (input/output/cache_creation/cache_read/total, summed across
+    the whole session including any subagents), model/effort actually
+    used by the end of the session (overrides the start_task-requested
+    values above if the session changed them mid-run), and subagents
+    (count plus each one's subagent_type/description/model/effort, from
+    Task tool calls).
     """
     task = registry.lookup_task(task_id)
     if task is None:
         raise ValueError(f"Unknown task id '{task_id}'")
     status = registry.get_backend(task["agent"]).status(task_id, account=task.get("account"))
     # The backend's own status dict wins on overlap (it reflects reality,
-    # e.g. agy's model comes from the session's actual init event); these
-    # just fill in what the backend doesn't report at all, from what
+    # e.g. claude's model/effort come from the session's own transcript);
+    # these just fill in what the backend doesn't report at all, from what
     # start_task recorded it was asked to run with.
     for key in ("agent", "model", "effort", "account"):
         status.setdefault(key, task.get(key))
