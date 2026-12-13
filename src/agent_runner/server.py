@@ -240,14 +240,23 @@ def start_task(
 def task_status(
     task_id: Annotated[str, Field(description="Task id returned by start_task.")],
 ) -> dict[str, Any]:
-    """Get a previously started task's current state (backend-specific
-    fields, but always includes whether it's still running and, once it
-    finishes, how it ended). Does not block — call again later to poll.
+    """Get a previously started task's current state: backend-specific
+    fields (whether it's still running and, once it finishes, how it
+    ended), plus the agent/model/effort/account it was started with, so
+    you don't have to dig through logs to confirm what ran. Does not
+    block — call again later to poll.
     """
     task = registry.lookup_task(task_id)
     if task is None:
         raise ValueError(f"Unknown task id '{task_id}'")
-    return registry.get_backend(task["agent"]).status(task_id, account=task.get("account"))
+    status = registry.get_backend(task["agent"]).status(task_id, account=task.get("account"))
+    # The backend's own status dict wins on overlap (it reflects reality,
+    # e.g. agy's model comes from the session's actual init event); these
+    # just fill in what the backend doesn't report at all, from what
+    # start_task recorded it was asked to run with.
+    for key in ("agent", "model", "effort", "account"):
+        status.setdefault(key, task.get(key))
+    return status
 
 
 @mcp.tool()
@@ -358,6 +367,32 @@ def agent_capacity(
         "max": MAX_CONCURRENT_AGENTS,
         "available": None if running is None else max(0, MAX_CONCURRENT_AGENTS - running),
     }
+
+
+@mcp.tool()
+def list_models(
+    agent: Annotated[
+        str,
+        Field(description='Backend to list models for, e.g. "antigravity". See list_agents for the full set.'),
+    ],
+    account: Annotated[
+        str | None,
+        Field(description="Account/profile to list models for, if the backend has one. Omit for the default profile."),
+    ] = None,
+) -> dict[str, Any]:
+    """List model ids start_task's `model` param accepts for this agent
+    backend.
+
+    Returns {"source": "live" | "static", "models": [{"id": ..., "name":
+    ...}, ...]}. "live" means queried from the backend itself for this
+    account right now — trust it. "static" means a hardcoded list of
+    known aliases, not verified against this account or guaranteed
+    current — treat it as a starting guess, not a confirmed answer.
+    """
+    backend = registry.get_backend(agent)
+    if not backend.is_available():
+        raise ValueError(f"Agent backend '{agent}' is not available on this machine")
+    return backend.list_models(account=account)
 
 
 @mcp.tool()

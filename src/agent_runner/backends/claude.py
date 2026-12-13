@@ -13,6 +13,74 @@ from ..registry import register_backend
 from .base import AgentBackend
 
 
+def _find_transcript_path(session_id: str, account: str | None) -> Path | None:
+    """Locate the structured JSONL transcript Claude Code itself writes for
+    this session, under <config_dir>/projects/<cwd-encoded>/<session_id>.jsonl.
+    Globbed by session_id (a UUID, unique enough on its own) rather than
+    reproducing Claude's own cwd -> directory-name encoding scheme, which
+    isn't documented and would be one more thing to keep in sync with it.
+    """
+    config_dir = Path.home() / f".claude-{account}" if account else Path.home() / ".claude"
+    matches = list(config_dir.glob(f"projects/*/{session_id}.jsonl"))
+    return matches[0] if matches else None
+
+
+def _read_transcript_entries(path: Path) -> list[dict[str, Any]]:
+    """Parse a session's JSONL transcript into the main conversation's
+    turns: assistant text, tool calls, and their results, in order.
+    Skips isSidechain entries (subagent-internal chatter from the Task
+    tool, not the main thread) and every other record type the file
+    carries (mode changes, permission state, telemetry, etc).
+    """
+    entries: list[dict[str, Any]] = []
+    for line in path.read_text(errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if record.get("type") not in ("user", "assistant") or record.get("isSidechain"):
+            continue
+        role = record.get("message", {}).get("role")
+        content = record.get("message", {}).get("content")
+        if isinstance(content, str):
+            entries.append({"role": role, "text": content})
+            continue
+        for item in content or []:
+            kind = item.get("type")
+            if kind == "text":
+                entries.append({"role": role, "text": item.get("text", "")})
+            elif kind == "tool_use":
+                entries.append(
+                    {"role": role, "tool_use": item.get("name"), "input": item.get("input")}
+                )
+            elif kind == "tool_result":
+                result_content = item.get("content")
+                if isinstance(result_content, list):
+                    result_content = "\n".join(
+                        c.get("text", "") for c in result_content if isinstance(c, dict)
+                    )
+                entries.append(
+                    {"role": "tool_result", "text": result_content, "is_error": item.get("is_error", False)}
+                )
+    return entries
+
+
+def _format_transcript(entries: list[dict[str, Any]]) -> str:
+    lines = []
+    for entry in entries:
+        if "tool_use" in entry:
+            lines.append(f"[assistant] -> {entry['tool_use']}({json.dumps(entry.get('input') or {})})")
+        elif entry.get("role") == "tool_result":
+            marker = "tool error" if entry.get("is_error") else "tool result"
+            lines.append(f"  [{marker}] {entry.get('text', '')}")
+        else:
+            lines.append(f"[{entry.get('role')}] {entry.get('text', '')}")
+    return "\n".join(lines)
+
+
 def _render_terminal_output(raw: str) -> str:
     """`claude logs` prints a raw terminal recording (cursor moves, ANSI
     color, full-screen redraws) meant for a live terminal, not for reading
@@ -43,6 +111,20 @@ class ClaudeBackend(AgentBackend):
     """
 
     cli = "claude"
+
+    # `claude` has no subcommand that lists models (checked --help; a
+    # literal `claude models` is just passed through as a prompt, which
+    # answers from the model's own recall rather than a real API — not
+    # trustworthy as a programmatic source). These are the documented
+    # aliases from `claude --help`'s --model flag description: a static
+    # fallback, not verified live against any particular account, and
+    # not guaranteed to stay current as new models ship.
+    KNOWN_MODEL_ALIASES = [
+        {"id": "opus", "name": "Opus (alias for the latest Opus model)"},
+        {"id": "sonnet", "name": "Sonnet (alias for the latest Sonnet model)"},
+        {"id": "haiku", "name": "Haiku (alias for the latest Haiku model)"},
+        {"id": "fable", "name": "Fable (alias for the latest Fable model)"},
+    ]
 
     def is_available(self) -> bool:
         return shutil.which(self.cli) is not None
@@ -121,9 +203,29 @@ class ClaudeBackend(AgentBackend):
         session = self._find_session(task_id, account)
         if session is None:
             return {"task_id": task_id, "state": "unknown"}
-        return session
+        status = dict(session)
+        transcript_path = _find_transcript_path(session.get("sessionId", task_id), account)
+        if transcript_path is not None:
+            entries = _read_transcript_entries(transcript_path)
+            last_text = next(
+                (e["text"] for e in reversed(entries) if e.get("role") == "assistant" and "text" in e),
+                None,
+            )
+            if last_text is not None:
+                status["result"] = last_text
+        return status
 
     def logs(self, task_id: str, account: str | None = None) -> str:
+        session = self._find_session(task_id, account)
+        session_id = session.get("sessionId", task_id) if session else task_id
+        transcript_path = _find_transcript_path(session_id, account)
+        if transcript_path is not None:
+            entries = _read_transcript_entries(transcript_path)
+            if entries:
+                return _format_transcript(entries)
+        # Fallback for when no structured transcript was found (e.g. an
+        # older Claude Code version, or the session file was removed):
+        # the raw terminal recording, replayed to its final screen state.
         result = subprocess.run(
             [self.cli, "logs", task_id],
             env=self._env(account),
@@ -188,6 +290,9 @@ class ClaudeBackend(AgentBackend):
         # caller must switch to polling new_task_id instead.
         started_copy = any("started a copy" in l for l in lines)
         return {"task_id": new_task_id, "continued_in_place": not started_copy}
+
+    def list_models(self, account: str | None = None) -> dict[str, Any]:
+        return {"source": "static", "models": list(self.KNOWN_MODEL_ALIASES)}
 
     def list_tasks(
         self, include_completed: bool = False, account: str | None = None

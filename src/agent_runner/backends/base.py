@@ -83,6 +83,21 @@ class AgentBackend(abc.ABC):
         """List tasks this backend knows about directly, bypassing our registry."""
         raise NotImplementedError(f"{self.name} backend does not support list_tasks")
 
+    def list_models(self, account: str | None = None) -> dict[str, Any]:
+        """List model ids this backend/account can run.
+
+        Returns {"source": "live" | "static", "models": [{"id": ...,
+        "name": ...}, ...]}. "live" means queried from the backend itself
+        for this account right now (e.g. a CLI subcommand) — trust it.
+        "static" means a hardcoded list of known aliases, not verified
+        against this account or kept in sync with the backend's actual
+        current offering — a fallback for when there's no live source,
+        clearly labeled as such rather than silently passed off as live.
+
+        Raise NotImplementedError if the backend has neither.
+        """
+        raise NotImplementedError(f"{self.name} backend does not support list_models")
+
     def send_message(
         self, task_id: str, message: str, account: str | None = None
     ) -> dict[str, Any]:

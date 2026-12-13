@@ -222,6 +222,24 @@ class AntigravityBackend(AgentBackend):
         if _pid_alive(meta["pid"]):
             os.kill(meta["pid"], signal.SIGTERM)
 
+    def list_models(self, account: str | None = None) -> dict[str, Any]:
+        if account:
+            raise NotImplementedError("agy backend has no notion of accounts/config profiles")
+        cli = self._resolve_cli()
+        if cli is None:
+            raise RuntimeError("agy CLI not found (checked PATH and ~/.local/bin/agy)")
+        result = subprocess.run(
+            [cli, "models"], capture_output=True, text=True, timeout=30, check=True,
+        )
+        models = []
+        for line in result.stdout.splitlines():
+            line = line.strip()
+            if not line or "\t" not in line:
+                continue  # skips the "Fetching available models..." progress line
+            model_id, name = line.split("\t", 1)
+            models.append({"id": model_id.strip(), "name": name.strip()})
+        return {"source": "live", "models": models}
+
     def list_tasks(
         self, include_completed: bool = False, account: str | None = None
     ) -> list[dict[str, Any]]:
