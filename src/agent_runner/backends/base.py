@@ -57,7 +57,7 @@ class AgentBackend(abc.ABC):
         lives so its diff can be reviewed before merging.
 
         settings is a one-off settings.json-shaped object passed to the
-        backend's own --settings flag (both claude and agy support this),
+        backend's own --settings flag (claude supports this),
         most commonly to add a narrowly-scoped permissions.allow rule for a
         specific read-only command a task needs — without touching the
         backend's persistent global settings, and without resorting to

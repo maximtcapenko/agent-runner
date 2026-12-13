@@ -10,10 +10,6 @@ from pydantic import Field
 from . import registry
 from .backends import claude  # noqa: F401  (import registers this backend)
 
-# antigravity support is temporarily disabled (not removed — the backend
-# code in backends/antigravity.py is untouched). Uncomment to re-enable:
-# from .backends import antigravity  # noqa: F401
-
 mcp = FastMCP("agent-runner")
 
 # How many agents may run concurrently per backend+account. Checked against
@@ -94,8 +90,7 @@ def start_task(
         Field(
             description=(
                 'Model for the session, backend-specific (for "claude": an alias like '
-                '"opus", "sonnet", "haiku", "fable", or a full model name; for '
-                '"antigravity": a model id from `agy models`, e.g. "gemini-3.6-flash-low"). '
+                '"opus", "sonnet", "haiku", "fable", or a full model name). '
                 "Omit to use the backend's own default — do not guess a value only to "
                 "leave it unset."
             )
@@ -131,8 +126,7 @@ def start_task(
                 'default "auto" mode approves and performs such actions automatically '
                 'with nobody to ask). For "claude": "plan" (read-only, no edits — use '
                 'this to preview what a task would do), "acceptEdits", "bypassPermissions", '
-                '"manual", "dontAsk", or "auto". For "antigravity" (its --mode flag): '
-                '"accept-edits", "auto", or "plan".'
+                '"manual", "dontAsk", or "auto".'
             )
         ),
     ] = None,
@@ -154,23 +148,15 @@ def start_task(
         Field(
             description=(
                 "A one-off settings.json-shaped object for this task only, passed to the "
-                "backend's own --settings flag (both claude and agy support it) — doesn't "
-                "touch the backend's persistent global settings. Lets you approve only a "
-                "specific action a task needs rather than granting broad access. Confirmed "
-                'working: for "antigravity", {"permissions": {"allow": ["command(ls)"]}} '
-                'approved an ls call while still denying an unrelated one ("whoami") in the '
-                'same run. For "claude" (tool names, not commands — e.g. "Write", "Edit", '
-                '"Bash"), {"permissions": {"allow": ["Write"]}} unblocked a file write that '
+                "backend's own --settings flag (claude supports it) — doesn't touch the "
+                "backend's persistent global settings. Lets you approve only a specific "
+                "action a task needs rather than granting broad access. Confirmed working: "
+                'for "claude" (tool names, not commands — e.g. "Write", "Edit", "Bash"), '
+                '{"permissions": {"allow": ["Write"]}} unblocked a file write that '
                 'permission_mode="manual" otherwise denied outright ("I don\'t have '
-                'permission to write that file"). For "antigravity", command(<name>) '
-                "alone can be not enough: a command that can't run fully sandboxed "
-                "retries with an escalation gated by a *second*, independent permission "
-                'type, "unsandboxed" — allow both, e.g. {"permissions": {"allow": '
-                '["command(rg)", "unsandboxed(rg)"]}} (confirmed: command(rg) alone still '
-                'got denied with denied_actions: [{"action": "unsandboxed", ...}]). Prefer '
-                'this settings param over permission_mode="bypassPermissions" / '
-                '"--dangerously-skip-permissions", which approves everything rather than '
-                "just what's needed."
+                'permission to write that file"). Prefer this settings param over '
+                'permission_mode="bypassPermissions" / "--dangerously-skip-permissions", '
+                "which approves everything rather than just what's needed."
             )
         ),
     ] = None,
@@ -383,7 +369,7 @@ def agent_capacity(
 def list_models(
     agent: Annotated[
         str,
-        Field(description='Backend to list models for, e.g. "antigravity". See list_agents for the full set.'),
+        Field(description='Backend to list models for, e.g. "claude". See list_agents for the full set.'),
     ],
     account: Annotated[
         str | None,

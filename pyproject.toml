@@ -1,7 +1,7 @@
 [project]
 name = "agent-runner"
 version = "0.1.0"
-description = "Pluggable MCP server for starting and monitoring background coding-agent sessions (Claude, Antigravity, ...)."
+description = "Pluggable MCP server for starting and monitoring background coding-agent sessions (Claude, ...)."
 requires-python = ">=3.10"
 dependencies = [
     "mcp>=1.2.0,<2",

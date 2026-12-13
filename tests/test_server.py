@@ -42,7 +42,7 @@ def test_task_status_fills_in_missing_fields_from_registry(monkeypatch):
 
 
 def test_task_status_backend_values_win_over_registry(monkeypatch):
-    registry.record_task("t1", "antigravity", None, None, model="recorded-model")
+    registry.record_task("t1", "fake", None, None, model="recorded-model")
     backend = FakeBackend(status_result={"state": "running", "model": "actual-model-from-init-event"})
     monkeypatch.setattr(registry, "get_backend", lambda name: backend)
 
@@ -124,7 +124,7 @@ def test_list_models_delegates_to_backend(monkeypatch):
 
 def test_list_tasks_returns_everything_recorded(monkeypatch):
     registry.record_task("t1", "claude", "/cwd1", "name1")
-    registry.record_task("t2", "antigravity", "/cwd2", "name2")
+    registry.record_task("t2", "fake", "/cwd2", "name2")
     tasks = {t["task_id"]: t for t in server.list_tasks()}
     assert set(tasks) == {"t1", "t2"}
     assert tasks["t1"]["agent"] == "claude"

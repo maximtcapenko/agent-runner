@@ -68,9 +68,7 @@ A backend's *unspecified* default permission behavior is not guaranteed to
 be safe. Confirmed by testing: a `claude` background task given no
 `permission_mode` ran in its ambient **"auto" mode** and executed a shell
 command and a file write with zero confirmation — there was nobody to ask,
-so it just proceeded. (Antigravity's headless default goes the other way —
-it auto-*denies* anything needing approval, reported via `denied_actions`,
-see above — so "the backend's default" means different things per backend.)
+so it just proceeded.
 
 So: don't rely on an implicit default for a task that writes or runs
 commands. Pass `permission_mode` explicitly —
@@ -78,20 +76,18 @@ commands. Pass `permission_mode` explicitly —
 - `"plan"` for a read-only preview of what a task *would* do, with no
   edits actually made (confirmed: the same write that succeeded unprompted
   under the default mode did not happen under `"plan"`).
-- `"acceptEdits"` (claude) / `"accept-edits"` (antigravity) once you've
-  decided edits are fine.
+- `"acceptEdits"` once you've decided edits are fine.
 
-For `claude` specifically, also pass `worktree=True` (or a name string) for
-any task that writes or runs commands, when `cwd` is a git repo. Confirmed
-by testing: the task's actual files land under
-`<repo>/.claude/worktrees/<name>/` on their own branch, `task_status`'s
-`cwd` field reports that path (not the original repo root), and the live
-repo is untouched — `git status`/`git diff` there shows nothing until you
-review the worktree's own diff and merge deliberately.
-`claude rm <task_id>` refuses to discard a worktree with uncommitted
-changes, so an unreviewed write can't be silently lost either. `--worktree`
-needs `cwd` to already be a git repo — it fails with a clear error
-otherwise. Antigravity has no equivalent; `worktree` raises for it.
+Also pass `worktree=True` (or a name string) for any task that writes or
+runs commands, when `cwd` is a git repo. Confirmed by testing: the task's
+actual files land under `<repo>/.claude/worktrees/<name>/` on their own
+branch, `task_status`'s `cwd` field reports that path (not the original
+repo root), and the live repo is untouched — `git status`/`git diff` there
+shows nothing until you review the worktree's own diff and merge
+deliberately. `claude rm <task_id>` refuses to discard a worktree with
+uncommitted changes, so an unreviewed write can't be silently lost either.
+`--worktree` needs `cwd` to already be a git repo — it fails with a clear
+error otherwise.
 
 Note a `claude` nuance found while testing `"plan"`: it blocks *writes*
 (confirmed above) but still runs simple *read-only* commands directly
@@ -106,41 +102,15 @@ Rather than widen `permission_mode` to something that approves everything
 (`"bypassPermissions"` / `--dangerously-skip-permissions`), pass `settings`
 to approve only the one action a task actually needs — a one-off
 `settings.json`-shaped object forwarded to the backend's own `--settings`
-flag (both `claude` and `agy` support it), without touching either
-backend's persistent global settings.
+flag (`claude` supports it), without touching its persistent global
+settings.
 
-Both confirmed by testing, from opposite starting points:
-
-- `antigravity`: `{"permissions": {"allow": ["command(ls)"]}}` let an `ls`
-  call through (previously auto-denied in headless mode, see
-  `denied_actions` above) while a *different*, unlisted command
-  (`whoami`) in the same run was still denied — the rule is scoped to
-  the exact command named, not a blanket unlock.
-- `claude`: `{"permissions": {"allow": ["Write"]}}` unblocked a file write
-  that `permission_mode="manual"` otherwise flatly denied ("I don't have
-  permission to write that file") with no rule present. Claude's rule
-  values are tool names (`"Write"`, `"Edit"`, `"Bash"`, ...), not shell
-  command strings like Antigravity's.
-
-For `antigravity`, `command(<name>)` is often not enough by itself. When a
-command can't run fully sandboxed, `agy` retries it with `BypassSandbox:
-true`, which is gated by a *second, independent* permission type —
-`"unsandboxed"` — denied in headless mode exactly like the first, with its
-own error naming `unsandboxed(<target>)` as the rule to add. Confirmed:
-`{"permissions": {"allow": ["command(rg)"]}}` alone was not enough for an
-`rg` search that needed to escape the sandbox — it still came back
-`denied_actions: [{"action": "unsandboxed", ...}]`. Allow **both**:
-
-```json
-{"permissions": {"allow": ["command(rg)", "unsandboxed(rg)"]}}
-```
+Confirmed by testing: `{"permissions": {"allow": ["Write"]}}` unblocked a
+file write that `permission_mode="manual"` otherwise flatly denied ("I
+don't have permission to write that file") with no rule present. Claude's
+rule values are tool names (`"Write"`, `"Edit"`, `"Bash"`, ...).
 
 ## Backends
-
-**antigravity is currently disabled** — its code below is unchanged, but
-`server.py` doesn't import/register it, so it won't show up in
-`list_agents` and `start_task` rejects `agent="antigravity"` with "Unknown
-agent backend". Uncomment the import in `server.py` to re-enable it.
 
 - `claude` — wraps the `claude` CLI's native background sessions
   (`claude --bg`, `claude agents --json`, `claude logs`, `claude stop`).
@@ -167,30 +137,6 @@ agent backend". Uncomment the import in `server.py` to re-enable it.
   (a no-op if it had already exited) before resuming. If the task was
   actively mid-turn, this interrupts it, since there's no way to queue
   input into a live run headlessly.
-- `antigravity` — wraps Antigravity's `agy` CLI (not the `Antigravity.app`
-  GUI — that's a separate thing and launching it isn't what this backend
-  does). Unlike `claude`, `agy -p` runs a single prompt synchronously and
-  exits; there's no native background-session manager, so this backend
-  starts it as its own detached subprocess, logging output to
-  `~/.agent-runner/antigravity/<task_id>/output.log` and tracking it by pid.
-  Exact exit-code status is only available within the same server process
-  run that started a task; across a server restart, `task_status` falls
-  back to a pid-liveness check only.
-
-  Runs with `--output-format stream-json`, so `task_status` can report
-  which model actually ran (parsed from the stream's `init` event, visible
-  even while the task is still running) and, once it finishes, the full
-  result (status, response text, token usage) parsed from the stream's
-  `result` event — not just an exit code.
-
-  `agy` never reports which model it used unless `--model` was passed
-  explicitly — its `init` event omits the `model` key entirely otherwise,
-  and no `agy` subcommand exposes its silent default either. So this
-  backend always passes `--model` explicitly, falling back to
-  `AntigravityBackend.DEFAULT_MODEL` ("gemini-3.6-flash-low") when the
-  caller doesn't name one, rather than depending on agy's own unlisted
-  default (which could also change between `agy` versions). Change that
-  constant to pick a different default.
 
 ### Adding a backend
 

@@ -32,13 +32,13 @@ def test_lookup_agent_unknown_returns_none():
 
 
 def test_lookup_agent_returns_just_the_agent_name():
-    registry.record_task("t1", "antigravity", None, None)
-    assert registry.lookup_agent("t1") == "antigravity"
+    registry.record_task("t1", "other-backend", None, None)
+    assert registry.lookup_agent("t1") == "other-backend"
 
 
 def test_all_tasks_includes_every_recorded_task():
     registry.record_task("t1", "claude", None, None)
-    registry.record_task("t2", "antigravity", None, None)
+    registry.record_task("t2", "other-backend", None, None)
     tasks = registry.all_tasks()
     assert set(tasks) == {"t1", "t2"}
 
