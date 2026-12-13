@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import threading
 from typing import Annotated, Any
 
 from mcp.server.fastmcp import FastMCP
@@ -13,6 +15,37 @@ from .backends import claude  # noqa: F401  (import registers this backend)
 # from .backends import antigravity  # noqa: F401
 
 mcp = FastMCP("agent-runner")
+
+# How many agents may run concurrently per backend+account. Checked against
+# each backend's own live session list (not our registry), so it can't drift
+# out of sync with a task that died without telling this server.
+MAX_CONCURRENT_AGENTS = int(os.environ.get("AGENT_RUNNER_MAX_CONCURRENT", "5"))
+
+# Serializes check-then-start in start_task per (agent, account) — the
+# count comes from an external, out-of-process source (the backend's own
+# live session list), so two concurrent calls could otherwise both observe
+# room under the cap and both proceed, overshooting it. Scoped per pool so
+# unrelated backends/accounts aren't serialized against each other.
+_start_locks_guard = threading.Lock()
+_start_locks: dict[tuple[str, str | None], threading.Lock] = {}
+
+
+def _start_lock_for(agent: str, account: str | None) -> threading.Lock:
+    key = (agent, account)
+    with _start_locks_guard:
+        if key not in _start_locks:
+            _start_locks[key] = threading.Lock()
+        return _start_locks[key]
+
+
+def _running_count(backend: Any, account: str | None) -> int | None:
+    """None means this backend has no way to report live sessions
+    (list_tasks unimplemented) — callers should skip the cap, not block on
+    something they can't actually measure."""
+    try:
+        return len(backend.list_tasks(include_completed=False, account=account))
+    except NotImplementedError:
+        return None
 
 
 @mcp.tool()
@@ -167,18 +200,26 @@ def start_task(
     backend = registry.get_backend(agent)
     if not backend.is_available():
         raise ValueError(f"Agent backend '{agent}' is not available on this machine")
-    task_id = backend.start(
-        prompt,
-        cwd=cwd,
-        session_name=name,
-        model=model,
-        effort=effort,
-        add_dirs=add_dirs,
-        permission_mode=permission_mode,
-        worktree=worktree,
-        settings=settings,
-        account=account,
-    )
+    with _start_lock_for(agent, account):
+        running = _running_count(backend, account)
+        if running is not None and running >= MAX_CONCURRENT_AGENTS:
+            raise ValueError(
+                f"At capacity: {running}/{MAX_CONCURRENT_AGENTS} agents already running on "
+                f"'{agent}'{f' ({account})' if account else ''}. Call agent_capacity to watch "
+                "for room, or stop_task one, then retry."
+            )
+        task_id = backend.start(
+            prompt,
+            cwd=cwd,
+            session_name=name,
+            model=model,
+            effort=effort,
+            add_dirs=add_dirs,
+            permission_mode=permission_mode,
+            worktree=worktree,
+            settings=settings,
+            account=account,
+        )
     registry.record_task(
         task_id,
         agent,
@@ -287,6 +328,36 @@ def send_message(
             account=prior.get("account"),
         )
     return result
+
+
+@mcp.tool()
+def agent_capacity(
+    agent: Annotated[
+        str,
+        Field(description='Backend to check, e.g. "claude". See list_agents for the full set.'),
+    ],
+    account: Annotated[
+        str | None,
+        Field(description="Account/profile to check, if you use more than one (e.g. \"home\"/\"work\"). Omit for the default profile."),
+    ] = None,
+) -> dict[str, Any]:
+    """How many more agents can be started right now on this backend/account
+    before start_task would reject one for being at capacity. Poll this to
+    watch for room instead of finding out by getting rejected.
+
+    Returns {"running": int | None, "max": int, "available": int | None}.
+    running/available are null if this backend can't report live sessions
+    (no list_tasks support) — the cap isn't enforced for it either.
+    """
+    backend = registry.get_backend(agent)
+    if not backend.is_available():
+        raise ValueError(f"Agent backend '{agent}' is not available on this machine")
+    running = _running_count(backend, account)
+    return {
+        "running": running,
+        "max": MAX_CONCURRENT_AGENTS,
+        "available": None if running is None else max(0, MAX_CONCURRENT_AGENTS - running),
+    }
 
 
 @mcp.tool()

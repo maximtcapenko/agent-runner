@@ -21,6 +21,27 @@ background-session support rather than a custom process manager.
   `continued_in_place` is false, the original `task_id` is now stale — poll
   the new one instead. Not every backend supports this (raises if not).
 - `list_tasks()` — tasks started through this server, across all backends.
+- `agent_capacity(agent, account=None)` — how many more agents can be
+  started right now before `start_task` would reject one for being at
+  capacity. Returns `{running, max, available}`. Poll this to watch for
+  room instead of finding out by getting rejected.
+
+### Concurrency cap
+
+`start_task` rejects outright once `MAX_CONCURRENT_AGENTS` (env
+`AGENT_RUNNER_MAX_CONCURRENT`, default `5`) agents are already running on
+the same backend+account — there is no queue, it just errors immediately
+with a message pointing at `agent_capacity`/`stop_task`. The count comes
+from the backend's own live session list (e.g. `claude agents --json`,
+scoped to that account's profile), not from this server's own records, so
+it can't drift out of sync with a task that died without this server being
+told. Each account/profile has its own independent cap, since each is a
+genuinely separate concurrency pool (e.g. a separate Claude account's own
+rate limits).
+
+A backend that doesn't implement `list_tasks` can't be measured this way —
+the cap is skipped for it (not enforced) rather than blocking every
+`start_task` call outright.
 
 ### Folder trust and `add_dirs`
 
