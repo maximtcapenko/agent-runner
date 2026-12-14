@@ -10,9 +10,10 @@ Use this workflow when the user requests Claude delegation through
 agent-runner. Discover the current MCP tool schemas and check Claude
 availability before starting (`list_agents`). If an expected tool or
 parameter (e.g. `permission_mode`, `worktree`, `send_message`) seems to be
-missing from the schema, that's very likely a stale cached MCP connection
-on the client side, not a runner change — a full client/app restart is
-needed, not something to work around from here.
+missing from the schema, do not assume why or work around it: it could be
+a stale cached MCP connection on the client side, or it could be an actual
+change to the runner's capabilities or safety controls. Tell the user
+before proceeding; a stale cache is fixed by a full client/app restart.
 
 Only `claude` is supported through this server right now; other backends
 may be listed as unavailable.
