@@ -290,15 +290,27 @@ def send_message(
         str,
         Field(description="The follow-up message to send, continuing this task's conversation."),
     ],
+    timeout: Annotated[
+        float,
+        Field(description=(
+            "Only used as a fallback (see below): if that fallback has to "
+            "wait for the task to go idle before sending, this is how long "
+            "it waits before raising TimeoutError instead of sending."
+        )),
+    ] = 300,
 ) -> dict[str, Any]:
     """Send a follow-up message to a task, continuing its conversation with
     the context it already has (what it already knows/did) — for relaying
     feedback, answering a question it raised, or asking for a revision,
     rather than starting an unrelated new task from scratch.
 
-    If the task was actively running, sending a message interrupts its
-    current turn first (there's no way to queue input into a live run
-    headlessly) — only call this when that's acceptable.
+    Delivered the same way a person typing into the task's session would
+    be: if the task is still mid-turn, the message is queued and lands in
+    the same turn once it finishes — no interrupt, no new task id. If idle,
+    it's answered immediately. Only if that path fails outright (an
+    unrecognized screen state) does this fall back to waiting for the task
+    to go idle, then a cruder stop/resume that can fork a new task id —
+    see timeout for that fallback's wait.
 
     Returns {"task_id": <id to keep polling with>, "continued_in_place":
     bool}. continued_in_place is normally true, meaning the original
@@ -315,7 +327,7 @@ def send_message(
         raise ValueError(f"Unknown task id '{task_id}'")
     prior = registry.all_tasks().get(task_id, {})
     result = registry.get_backend(agent).send_message(
-        task_id, message, account=prior.get("account")
+        task_id, message, account=prior.get("account"), timeout=timeout
     )
     new_task_id = result["task_id"]
     if new_task_id != task_id:

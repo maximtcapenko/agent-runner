@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+import pty
+import select
 import shutil
 import subprocess
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -178,6 +181,66 @@ def _render_terminal_output(raw: str) -> str:
     return "\n".join(lines)
 
 
+class _AttachFailed(RuntimeError):
+    """The pty-driven `claude attach` dance didn't reach a confirmed state
+    (prompt never appeared, or neither "Queued" nor an emptied input box
+    showed up after submitting) — caller should fall back to stop+resume."""
+
+
+class _LivePty:
+    """Feeds everything `claude attach` writes to a pty fd into a single,
+    continuously-updated virtual terminal (same approach as
+    `_render_terminal_output`, but live). The screen/stream must stay the
+    same object across waits, not get recreated per call — `claude attach`
+    repaints the screen with relative cursor moves and partial redraws
+    computed against whatever frame came before, so resetting to a blank
+    screen mid-stream would mis-render anything that isn't a full redraw.
+    """
+
+    def __init__(self, fd: int) -> None:
+        self._fd = fd
+        self._screen = pyte.Screen(200, 60)
+        self._stream = pyte.Stream(self._screen)
+
+    def rendered(self) -> str:
+        lines = [line.rstrip() for line in self._screen.display]
+        while lines and not lines[-1]:
+            lines.pop()
+        return "\n".join(lines)
+
+    def wait_until(self, is_ready: Any, timeout: float, poll_interval: float = 0.2) -> str:
+        """Block until `is_ready(rendered_text)` is True, returning the
+        rendered text. Raises `_AttachFailed` on timeout or if the pty
+        closes first (e.g. the task id doesn't exist, or the session
+        already exited).
+        """
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([self._fd], [], [], poll_interval)
+            if ready:
+                try:
+                    chunk = os.read(self._fd, 65536)
+                except OSError:
+                    raise _AttachFailed("attach session's pty closed unexpectedly")
+                if not chunk:
+                    raise _AttachFailed("attach session's pty closed unexpectedly")
+                self._stream.feed(chunk.decode("utf-8", errors="replace"))
+            text = self.rendered()
+            if is_ready(text):
+                return text
+        raise _AttachFailed(f"timed out after {timeout}s waiting for expected screen state")
+
+
+def _has_empty_prompt(text: str) -> bool:
+    """True once the attach TUI's input box is rendered and empty — the
+    "❯" line on its own, with nothing typed into it. True both when idle
+    (ready for a fresh prompt) and mid-turn (ready, but a message typed in
+    gets queued rather than submitted straight away) — confirmed by
+    testing, both initially and right after a submission completes.
+    """
+    return any(line.strip() == "❯" for line in text.splitlines())
+
+
 @register_backend("claude")
 class ClaudeBackend(AgentBackend):
     """Wraps the `claude` CLI's native background-session support
@@ -322,9 +385,110 @@ class ClaudeBackend(AgentBackend):
         )
 
     def send_message(
-        self, task_id: str, message: str, account: str | None = None
+        self, task_id: str, message: str, account: str | None = None,
+        timeout: float = 300,
     ) -> dict[str, Any]:
+        if self._find_session(task_id, account) is None:
+            raise ValueError(f"No claude session found for task id '{task_id}'")
+        try:
+            self._send_via_attach(task_id, message, account=account, timeout=timeout)
+            return {"task_id": task_id, "continued_in_place": True}
+        except _AttachFailed:
+            # Driving `claude attach` through a pty is scripting a TUI built
+            # for humans — fall back to the cruder but more predictable
+            # stop+resume path rather than leaving the message unsent.
+            return self._send_via_resume(task_id, message, account=account, timeout=timeout)
+
+    def _send_via_attach(
+        self, task_id: str, message: str, account: str | None = None, timeout: float = 300,
+    ) -> None:
+        """Drive `claude attach <task_id>` through a pty, as a human would:
+        type the message into its input box and press enter. Confirmed by
+        testing: this works whether the session is idle (submits and
+        answers immediately, in-process) or actively mid-turn (the TUI
+        queues it — "Queued · ctrl+x ctrl+s to send now" — and it's
+        delivered to the same turn once that turn finishes, no fork, no
+        new task id). `ctrl+z` cleanly detaches afterwards; the CLI's own
+        --help text for `attach` confirms "the session keeps running either
+        way", also confirmed by testing (the attach process itself exits,
+        the background session is untouched).
+
+        This is scripting a UI meant for a human at a real terminal, not a
+        documented programmatic interface — treat failures as expected
+        and let the caller fall back, not as a bug to chase.
+        """
+        pid, fd = pty.fork()
+        if pid == 0:
+            env = self._env(account)
+            if env is not None:
+                os.environ.clear()
+                os.environ.update(env)
+            os.execvp(self.cli, [self.cli, "attach", task_id])
+            os._exit(127)  # pragma: no cover - only reached if execvp fails
+
+        try:
+            live = _LivePty(fd)
+            # The input box is an empty "❯" line once the TUI has finished
+            # rendering — true whether the session is idle or mid-turn.
+            live.wait_until(_has_empty_prompt, timeout=20)
+
+            os.write(fd, message.encode())
+            # Confirm the keystrokes actually landed (the box now echoes
+            # part of the message) before trusting any later "empty again"
+            # reading — otherwise that check could pass on the stale,
+            # pre-keystroke render above without having read any new bytes.
+            needle = message[:20]
+            live.wait_until(lambda text: needle in text, timeout=10)
+
+            os.write(fd, b"\r")
+            # Either it's queued behind an active turn, or it was idle and
+            # the input box has already emptied back out again (submitted,
+            # whether or not the answer has streamed back yet).
+            live.wait_until(
+                lambda text: "Queued" in text or _has_empty_prompt(text),
+                timeout=min(timeout, 20),
+            )
+        finally:
+            try:
+                os.write(fd, b"\x1a")  # ctrl+z: detach, session keeps running
+            except OSError:
+                pass
+            for _ in range(15):
+                try:
+                    done_pid, _ = os.waitpid(pid, os.WNOHANG)
+                except ChildProcessError:
+                    break
+                if done_pid == pid:
+                    break
+                time.sleep(0.2)
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def _send_via_resume(
+        self, task_id: str, message: str, account: str | None = None, timeout: float = 300,
+    ) -> dict[str, Any]:
+        """Fallback for when `_send_via_attach` can't confirm the message
+        landed: wait for the session to go idle, then stop+resume it.
+
+        "status" is "busy" only while actively mid-turn (confirmed by
+        testing: "idle" the moment a turn ends, even though the process
+        stays resident). Waiting it out, rather than interrupting
+        immediately, keeps this fallback from cutting off live work the
+        same way the plain stop+resume used to.
+        """
+        deadline = time.monotonic() + timeout
         session = self._find_session(task_id, account)
+        while session is not None and session.get("status") == "busy":
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"task '{task_id}' still busy after {timeout}s; message not "
+                    "sent. Retry send_message (optionally with a larger "
+                    "timeout), or stop_task first to interrupt it."
+                )
+            time.sleep(5)
+            session = self._find_session(task_id, account)
         if session is None:
             raise ValueError(f"No claude session found for task id '{task_id}'")
         full_session_id = session.get("sessionId", task_id)
@@ -334,8 +498,8 @@ class ClaudeBackend(AgentBackend):
         # forks a copy under a new id instead of continuing in place
         # ("session <id> is already running"), so stop it first — this is
         # a no-op (confirmed by testing) if it had already exited on its
-        # own. If it's actively mid-turn, this interrupts that turn, since
-        # there's no way to queue input into a live run without a TTY.
+        # own. By this point the wait above has made sure it's idle, so
+        # this no longer interrupts an active turn.
         subprocess.run(
             [self.cli, "stop", task_id], env=self._env(account),
             capture_output=True, text=True, timeout=30,

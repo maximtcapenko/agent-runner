@@ -99,11 +99,17 @@ class AgentBackend(abc.ABC):
         raise NotImplementedError(f"{self.name} backend does not support list_models")
 
     def send_message(
-        self, task_id: str, message: str, account: str | None = None
+        self, task_id: str, message: str, account: str | None = None,
+        timeout: float = 300,
     ) -> dict[str, Any]:
         """Send a follow-up message to continue a task's conversation,
         preserving its context (what it already knows/did), rather than
         starting an unrelated new one.
+
+        If the task is still mid-turn, this waits (polling status) for it to
+        go idle before sending, up to timeout seconds, rather than
+        interrupting it — raise TimeoutError if it's still busy once timeout
+        elapses, rather than interrupting it anyway as a silent fallback.
 
         Returns {"task_id": <id to keep polling>, "continued_in_place": bool}.
         continued_in_place is False when the backend could only continue by

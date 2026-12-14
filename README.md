@@ -14,12 +14,17 @@ background-session support rather than a custom process manager.
 - `task_logs(task_id)` — recent output.
 - `stop_task(task_id)` — stop it; the backend's own session is kept where it
   supports resuming.
-- `send_message(task_id, message)` — continue a task's conversation with a
-  follow-up message (relay feedback, answer a question it raised, ask for a
-  revision), preserving what it already knows/did, rather than starting an
-  unrelated new task. Returns `{task_id, continued_in_place}`; if
-  `continued_in_place` is false, the original `task_id` is now stale — poll
-  the new one instead. Not every backend supports this (raises if not).
+- `send_message(task_id, message, timeout=300)` — continue a task's
+  conversation with a follow-up message (relay feedback, answer a question
+  it raised, ask for a revision), preserving what it already knows/did,
+  rather than starting an unrelated new task. Delivered the same way a
+  person typing into the session would be: queued and delivered to the
+  same turn if it's mid-turn (no interrupt), answered immediately if idle.
+  Only falls back to waiting-then-interrupting (raising `TimeoutError`
+  after `timeout` if still busy) when that path fails outright. Returns
+  `{task_id, continued_in_place}`; if `continued_in_place` is false, the
+  original `task_id` is now stale — poll the new one instead. Not every
+  backend supports this (raises if not).
 - `list_tasks()` — tasks started through this server, across all backends.
 - `agent_capacity(agent, account=None)` — how many more agents can be
   started right now before `start_task` would reject one for being at
@@ -125,18 +130,32 @@ rule values are tool names (`"Write"`, `"Edit"`, `"Bash"`, ...).
   hints) can still misalign at that guessed size, but the actual
   conversation content (prompt, response, status) renders cleanly.
 
-  `send_message` wraps `claude --bg --resume <full-session-id> <message>`.
-  Two things confirmed by testing, both required to continue in place
-  rather than fork a copy under a new id: (1) `--resume` needs the *full*
-  session UUID (`claude agents --json`'s `sessionId`), not the short id
-  `--bg` prints and this backend uses as `task_id` — the short id makes it
-  start a copy instead of resuming. (2) a backgrounded session stays
-  resident (its process keeps running) even once finished/idle, and
+  `send_message` drives `claude attach <task_id>` through a pty, the same
+  way a person at a real terminal would: it types the message into the
+  input box and presses enter. Confirmed by testing: this works whether
+  the session is idle (submits and answers immediately, in the same
+  attach) or actively mid-turn — the TUI itself queues a message typed in
+  while busy ("Queued · ctrl+x ctrl+s to send now") and delivers it to the
+  same turn once that turn finishes, no interrupt, no fork, no new task
+  id. `ctrl+z` cleanly detaches afterwards (confirmed: the attach process
+  exits on its own, the background session is untouched).
+
+  This is scripting a UI built for a human, not a documented programmatic
+  interface, so it can fail to reach a recognizable screen state (e.g. an
+  unexpected prompt, a permission dialog, a terminal-size mismatch). When
+  it does, `send_message` falls back to the older, cruder path: wait
+  (polling `status`) for the session to go idle, then `claude stop
+  <id>` + `claude --bg --resume <full-session-id> <message>`. Two things
+  confirmed by testing, both required for that fallback to continue in
+  place rather than fork a copy under a new id: (1) `--resume` needs the
+  *full* session UUID (`claude agents --json`'s `sessionId`), not the
+  short id `--bg` prints and this backend uses as `task_id` — the short id
+  makes it start a copy instead of resuming. (2) a backgrounded session
+  stays resident (its process keeps running) even once finished/idle, and
   `--resume` on a still-resident session also forks a copy ("session <id>
-  is already running") — so this backend calls `claude stop <id>` first
-  (a no-op if it had already exited) before resuming. If the task was
-  actively mid-turn, this interrupts it, since there's no way to queue
-  input into a live run headlessly.
+  is already running") — so `stop <id>` is called first (a no-op if it had
+  already exited). The wait-for-idle step is what keeps this fallback from
+  interrupting active work the way a bare stop+resume would.
 
 ### Adding a backend
 

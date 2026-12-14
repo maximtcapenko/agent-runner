@@ -50,10 +50,13 @@ may be listed as unavailable.
   decorative chrome (borders, footer hints) can misalign; actual
   conversation content still renders in the correct order.
 - Use `send_message` to relay feedback, answer questions, or request
-  revisions in the same session. Sending while a task is running
-  interrupts its current turn; do so only when interruption is acceptable.
-  If the tool returns a new task ID (`continued_in_place: false`), switch
-  to it for all subsequent operations — the original id is now stale.
+  revisions in the same session. It's delivered to the task's live
+  conversation the same way typing into its session would be — queued and
+  applied once the current turn finishes if it's still running, answered
+  right away if idle — without interrupting active work. If the tool
+  returns a new task ID (`continued_in_place: false`), that path failed
+  and it fell back to a cruder interrupt-and-resume; switch to the new id
+  for all subsequent operations — the original id is now stale.
 - If an action is denied, report the action and reason; do not circumvent
   the denial. Follow the applicable approval process.
 - Update session notes with status, relevant findings, validation, and
