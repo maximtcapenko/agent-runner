@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+import threading
+
 import pytest
 
 from agent_runner import registry, server
@@ -128,3 +131,80 @@ def test_list_tasks_returns_everything_recorded(monkeypatch):
     tasks = {t["task_id"]: t for t in server.list_tasks()}
     assert set(tasks) == {"t1", "t2"}
     assert tasks["t1"]["agent"] == "claude"
+
+
+def test_task_still_running_matches_on_any_id_field():
+    backend = FakeBackend(running_tasks=[{"id": "a"}, {"sessionId": "b"}, {"task_id": "c"}])
+    assert server._task_still_running(backend, "a", None)
+    assert server._task_still_running(backend, "b", None)
+    assert server._task_still_running(backend, "c", None)
+    assert not server._task_still_running(backend, "d", None)
+
+
+def test_task_still_running_propagates_not_implemented():
+    backend = FakeBackend(running_tasks=None)
+    with pytest.raises(NotImplementedError):
+        server._task_still_running(backend, "a", None)
+
+
+class FakeSession:
+    def __init__(self):
+        self.sent: list[dict] = []
+
+    async def send_log_message(self, level, logger, data):
+        self.sent.append({"level": level, "logger": logger, "data": data})
+
+
+def test_watch_and_notify_sends_notification_once_task_finishes(monkeypatch):
+    calls = {"n": 0}
+
+    class ShortLivedBackend(FakeBackend):
+        def list_tasks(self, include_completed=False, account=None):
+            # "running" on the first poll, gone by the second.
+            calls["n"] += 1
+            return [{"id": "t1"}] if calls["n"] == 1 else []
+
+    backend = ShortLivedBackend(status_result={"state": "completed"})
+    monkeypatch.setattr(registry, "get_backend", lambda name: backend)
+
+    loop = asyncio.new_event_loop()
+    loop_thread = threading.Thread(target=loop.run_forever, daemon=True)
+    loop_thread.start()
+    try:
+        session = FakeSession()
+        server._watch_and_notify("t1", "claude", None, session, loop, poll_interval=0)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        loop_thread.join(timeout=5)
+        loop.close()
+
+    assert session.sent == [
+        {
+            "level": "info",
+            "logger": "agent-runner",
+            "data": {
+                "event": "task_finished",
+                "task_id": "t1",
+                "agent": "claude",
+                "status": {"state": "completed"},
+            },
+        }
+    ]
+
+
+def test_watch_and_notify_quietly_gives_up_when_backend_cannot_list_tasks(monkeypatch):
+    backend = FakeBackend(running_tasks=None)
+    monkeypatch.setattr(registry, "get_backend", lambda name: backend)
+
+    loop = asyncio.new_event_loop()
+    loop_thread = threading.Thread(target=loop.run_forever, daemon=True)
+    loop_thread.start()
+    try:
+        session = FakeSession()
+        server._watch_and_notify("t1", "claude", None, session, loop, poll_interval=0)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        loop_thread.join(timeout=5)
+        loop.close()
+
+    assert session.sent == []

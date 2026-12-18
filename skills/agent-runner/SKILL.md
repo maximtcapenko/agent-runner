@@ -50,6 +50,13 @@ may be listed as unavailable.
   full scrollback — older output that has scrolled past may be gone, and
   decorative chrome (borders, footer hints) can misalign; actual
   conversation content still renders in the correct order.
+- `start_task` defaults to `notify=True`: once the task finishes, it pushes
+  an MCP log notification (`task_finished`, with `task_id`/`agent`/
+  `status`) rather than relying only on polling. Treat it as a best-effort
+  nudge, not a guarantee — whether it actually reaches you depends on the
+  client, and it's silently skipped for a backend without `list_tasks`
+  support. Keep polling `task_status` as the source of truth; don't assume
+  a task is still running just because no notification has arrived yet.
 - Use `send_message` to relay feedback, answer questions, or request
   revisions in the same session. It's delivered to the task's live
   conversation the same way typing into its session would be — queued and

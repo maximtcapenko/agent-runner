@@ -8,7 +8,7 @@ background-session support rather than a custom process manager.
 ## Tools
 
 - `list_agents()` — supported backends and whether each is usable here.
-- `start_task(agent, prompt, cwd=None, name=None, model=None, effort=None, add_dirs=None, permission_mode=None, worktree=None, settings=None)`
+- `start_task(agent, prompt, cwd=None, name=None, model=None, effort=None, add_dirs=None, permission_mode=None, worktree=None, settings=None, notify=True)`
   — start a background task, returns `{task_id, agent}`.
 - `task_status(task_id)` — current state.
 - `task_logs(task_id)` — recent output.
@@ -47,6 +47,24 @@ rate limits).
 A backend that doesn't implement `list_tasks` can't be measured this way —
 the cap is skipped for it (not enforced) rather than blocking every
 `start_task` call outright.
+
+### Completion notifications (`notify`)
+
+By default (`notify=True`), `start_task` spawns a background watcher that
+polls the backend's own live task list — the same `list_tasks` source the
+concurrency cap uses — until the new task drops off it, then pushes a
+single MCP log notification (`notifications/message`, `level="info"`,
+`logger="agent-runner"`) instead of leaving the caller to keep polling
+`task_status` to find out it finished. The notification's `data` is
+`{"event": "task_finished", "task_id", "agent", "status"}`, where `status`
+is the same shape `task_status` returns.
+
+This is a push *nudge*, not a replacement for `task_status`/`task_logs` —
+still call those for the actual result. It needs the calling MCP client to
+surface logging notifications (some clients only log them internally
+rather than acting on them), and it's silently skipped for any backend
+that doesn't implement `list_tasks` (same limitation as the concurrency
+cap above). Pass `notify=False` to opt out and rely on polling only.
 
 ### Folder trust and `add_dirs`
 

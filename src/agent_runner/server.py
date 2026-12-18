@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
+import time
 from typing import Annotated, Any
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import Context, FastMCP
 from pydantic import Field
 
 from . import registry
@@ -42,6 +44,62 @@ def _running_count(backend: Any, account: str | None) -> int | None:
         return len(backend.list_tasks(include_completed=False, account=account))
     except NotImplementedError:
         return None
+
+
+def _task_still_running(backend: Any, task_id: str, account: str | None) -> bool:
+    """Whether task_id still shows up in the backend's own live session
+    list. Raises NotImplementedError if the backend can't report that
+    (same as _running_count) — callers should treat that as "can't watch
+    this task", not as "it's done"."""
+    for session in backend.list_tasks(include_completed=False, account=account):
+        if task_id in (session.get("id"), session.get("sessionId"), session.get("task_id")):
+            return True
+    return False
+
+
+async def _send_task_finished_notification(
+    session: Any, task_id: str, agent: str, final_status: dict[str, Any]
+) -> None:
+    await session.send_log_message(
+        level="info",
+        logger="agent-runner",
+        data={"event": "task_finished", "task_id": task_id, "agent": agent, "status": final_status},
+    )
+
+
+def _watch_and_notify(
+    task_id: str,
+    agent: str,
+    account: str | None,
+    session: Any,
+    loop: asyncio.AbstractEventLoop,
+    poll_interval: float = 5.0,
+) -> None:
+    """Background watcher spawned by start_task when notify=True: polls the
+    backend's live task list until task_id drops off it (finished or
+    stopped), then pushes one MCP log notification instead of leaving the
+    caller to keep polling task_status for that. Best-effort throughout —
+    a backend that can't list live tasks, a status lookup that errors, or
+    the client connection going away all just end the watcher quietly
+    rather than raising anywhere that could surface as a tool error.
+    """
+    backend = registry.get_backend(agent)
+    try:
+        while _task_still_running(backend, task_id, account):
+            time.sleep(poll_interval)
+    except Exception:
+        return
+    try:
+        final_status = backend.status(task_id, account=account)
+    except Exception as exc:
+        final_status = {"error": str(exc)}
+    try:
+        future = asyncio.run_coroutine_threadsafe(
+            _send_task_finished_notification(session, task_id, agent, final_status), loop
+        )
+        future.result(timeout=10)
+    except Exception:
+        pass
 
 
 @mcp.tool()
@@ -174,12 +232,31 @@ def start_task(
             )
         ),
     ] = None,
+    notify: Annotated[
+        bool,
+        Field(
+            description=(
+                "Push an MCP log notification (notifications/message, "
+                'level="info", logger="agent-runner") when this task finishes, '
+                "instead of leaving it to task_status polling to find out. The "
+                'notification\'s data is {"event": "task_finished", "task_id", '
+                '"agent", "status"} (status is the same shape task_status '
+                "returns). Needs the calling client to actually surface MCP "
+                "logging notifications — some clients only log them, so treat "
+                "this as a best-effort nudge, not a guaranteed wakeup. Only "
+                "works for backends that support list_tasks (e.g. \"claude\"); "
+                "silently skipped otherwise."
+            )
+        ),
+    ] = True,
+    ctx: Context | None = None,
 ) -> dict[str, Any]:
     """Start a background task on an agent backend and return immediately;
     the agent keeps running after this call returns.
 
     Poll progress with task_status, read its output with task_logs, and
     stop it early with stop_task — all keyed by the task_id this returns.
+    See `notify` for an alternative to polling for completion.
 
     Returns {"task_id": <id>, "agent": <name>}.
     """
@@ -219,6 +296,17 @@ def start_task(
         worktree=worktree,
         account=account,
     )
+    if notify and ctx is not None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None:
+            threading.Thread(
+                target=_watch_and_notify,
+                args=(task_id, agent, account, ctx.session, loop),
+                daemon=True,
+            ).start()
     return {"task_id": task_id, "agent": agent}
 
 
